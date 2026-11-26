@@ -9,8 +9,11 @@ from skimage.filters import gaussian
 import pyvista as pv
 
 from tractfinder.image import load_mrtrix, save_mrtrix, Image
-from tractfinder.utils import c2s, s2c, ang, info
-from mrtrix3 import app
+from tractfinder.utils import c2s, s2c, ang #, info
+import logging
+import sys
+# logging to stdout instead of using mrtrix3.app
+logging.basicConfig(stream=sys.stdout, level=logging.INFO)
 
 import gc
 
@@ -61,7 +64,7 @@ def create_deformation_field_vox(tumour, brain_data, imshape, save_lookup, **kwa
                     Dt, Db = None, None
             finally:
                 if Dt is None or Db is None:
-                   app.warn("Precomputed Db and Dt don't match input brain mask grid. They will be recomputed and overwritten")
+                   logging.warning("Precomputed Db and Dt don't match input brain mask grid. They will be recomputed and overwritten")
         else:
             # TODO: Deprecate individual file support
             Dt_path = os.path.join(save_lookup, 'Dt.npy')
@@ -71,7 +74,7 @@ def create_deformation_field_vox(tumour, brain_data, imshape, save_lookup, **kwa
             try:
                 if not np.prod(imshape) == Db.size == Dt.size:
                     Dt, Db = None, None
-                    app.warn("Precomputed Db and Dt don't match input brain mask grid. They will be recomputed and overwritten")
+                    logging.warning("Precomputed Db and Dt don't match input brain mask grid. They will be recomputed and overwritten")
             except AttributeError:
                 Dt, Db = None, None
 
@@ -97,14 +100,13 @@ def surf_from_vol(vol, sigma=1, target_reduction=0.8, target_nfaces=None):
         centroids:  np array of centroid coordinates for each face
     """
     # Extract isosurface from smoothed volume using marching cubes algorithm
-    V, F, _, _ =  measure.marching_cubes(
-        gaussian(vol.astype(float), sigma=sigma, preserve_range=True), 0.5, step_size=1)
+    V, F, _, _ =  measure.marching_cubes(gaussian(vol.astype(float), sigma=sigma, preserve_range=True), 0.5, step_size=1)
     # Convert to pyvista mesh object
     mesh = pv.PolyData(V, np.c_[3*np.ones((F.shape[0],1)), F].astype(int))
 
     # Determine corresponding reduction if target faces given
     if target_nfaces:
-        target_reduction = (mesh.n_faces - target_nfaces) / mesh.n_faces
+        target_reduction = (mesh.n_faces_strict - target_nfaces) / mesh.n_faces_strict
 
     # Reduce number of triangles in mesh by desired amount
     decimated = mesh.decimate(target_reduction)
@@ -168,19 +170,24 @@ def compute_radial_deformation(imshape, tumour_mask, brain_mask,
     """
     # TODO: Input checks
 
+    print('imshape', imshape)
+    print('tumour_mask.shape', tumour_mask.shape, '\nbrain_mask.shape', brain_mask.shape)
     # Voxel grids
     X, Y, Z = np.meshgrid(*[np.arange(i) for i in imshape[:3]],
                           copy=False, indexing='ij')
     # Vector of voxel coordinates
     P = np.array([X.flatten(), Y.flatten(), Z.flatten()]).T
+    print('P.shape', P.shape)
     # Image dimensions
     w, l, h = imshape[:3]
 
     # Largest tumour component and centre point S
     tumour_modif, S = simplify_vol(tumour_mask, convex_hull=convex_tumour)
+    # import nibabel as nib
+    # nib.save(nib.Nifti1Image(tumour_modif.astype(np.float32), np.eye(4)), '/homes/andrey/E_ResearchData/TracTUM/tumour_modif.nii.gz')
     if S_override is not None: S = S_override
 
-    app.debug(f"Tumour seed voxel: {S}")
+    logging.debug(f"Tumour seed voxel: {S}")
 
     # Tumour surface and face centroids
     Ft, Vt, Ct = surf_from_vol(tumour_modif, sigma=2, target_nfaces=1000)
@@ -189,6 +196,7 @@ def compute_radial_deformation(imshape, tumour_mask, brain_mask,
     # Variables
     SP = P-S
     Dp = np.linalg.norm(SP, axis=1)
+    print('Dp.shape', Dp.shape)
     e  = SP / Dp[:, np.newaxis] # Damn you np broadcasting
     SCb = (Cb - S).astype(np.single)
     SCt = (Ct - S).astype(np.single)
@@ -203,7 +211,7 @@ def compute_radial_deformation(imshape, tumour_mask, brain_mask,
 
     if (Dt is None) or (Db is None):
 
-        app.debug("Computing Dt and Db lookup tables...")
+        logging.debug("Computing Dt and Db lookup tables...")
 
         # Spherical angles of vectors from tumour seed to image grid coordinates
         _, ELp, AZp = c2s(SP).T # Use transpose to unpack columns
@@ -263,6 +271,7 @@ def compute_radial_deformation(imshape, tumour_mask, brain_mask,
 
     # Logical mask for brain region voxels
     m = brain_mask.flatten().astype(bool)
+    print('m.shape', m.shape)
     # Modulate "tumour size" with squishfactor
     Dt *= squish
 
@@ -280,7 +289,7 @@ def compute_radial_deformation(imshape, tumour_mask, brain_mask,
                 c = np.exp(-l)/(np.exp(-l)-1)
 
             if not expon == -1:
-                info(f"lambda min: {min(l):.1f}, lambda max: {max(l):.1f}. Requested lambda: {expon:.1f}")
+                logging.info(f"lambda min: {min(l):.1f}, lambda max: {max(l):.1f}. Requested lambda: {expon:.1f}")
                 l = np.minimum(l, expon)
 
         else:
@@ -291,7 +300,7 @@ def compute_radial_deformation(imshape, tumour_mask, brain_mask,
     if mode == 'forward':
 
         if expon: # Exponential deformation decay
-            app.debug(f'Computing exponential tissue deformation with decay lambda = {expon} and scalefactor {squish}')
+            logging.debug(f'Computing exponential tissue deformation with decay lambda = {expon} and scalefactor {squish}')
 
             k = np.zeros(Dp.shape)
             # Normalisation constant
@@ -303,7 +312,7 @@ def compute_radial_deformation(imshape, tumour_mask, brain_mask,
             return (field=='deformation')*P + e * k[:, None] * Dt[:, None]
 
         else: # Linear deformation decay
-            app.debug(f'Computing linear tissue deformation with squishfactor {squish}')
+            logging.debug(f'Computing linear tissue deformation with squishfactor {squish}')
             k = 1 - (Dp/Db)
             k[~m] = 0
 
@@ -314,9 +323,10 @@ def compute_radial_deformation(imshape, tumour_mask, brain_mask,
 
         # Calculate displacement factor k
         if expon: # Exponential deformation decay
-            info(f'Computing exponential tissue deformation with decay lambda = {expon} and scalefactor {squish}')
+            logging.info(f'Computing exponential tissue deformation with decay lambda = {expon} and scalefactor {squish}')
 
             k = np.zeros(Dp.shape)
+            print('k.shape', k.shape)
             c = (np.exp(-l))/(np.exp(-l)-1)
 
             k = Dt*c - Db/l * lambertw( (-l * Dt * (1-c) * np.exp(-l/Db * (Dp - Dt*c)))/Db , k=0 ).real
@@ -326,7 +336,7 @@ def compute_radial_deformation(imshape, tumour_mask, brain_mask,
             return (field=='deformation')*P - e * k[:, None]
 
         else: # Linear deformation decay
-            app.debug(f'Computing linear tissue deformation with squishfactor {squish}')
+            logging.debug(f'Computing linear tissue deformation with squishfactor {squish}')
             k = 1 - ((Dp - Dt)/(Db - Dt))
             k[~m] = 0
 
@@ -335,7 +345,7 @@ def compute_radial_deformation(imshape, tumour_mask, brain_mask,
     elif mode == 'both':
 
         if expon: # Exponential deformation decay
-            app.debug(f'Computing exponential tissue deformation with decay lambda = {expon} and scalefactor {squish}')
+            logging.debug(f'Computing exponential tissue deformation with decay lambda = {expon} and scalefactor {squish}')
 
             k = np.zeros(Dp.shape)
             # Normalisation constant
@@ -354,7 +364,7 @@ def compute_radial_deformation(imshape, tumour_mask, brain_mask,
             return (D_forward, D_reverse)
 
         else: # Linear deformation decay
-            app.debug(f'Computing linear tissue deformation with squishfactor {squish}')
+            logging.debug(f'Computing linear tissue deformation with squishfactor {squish}')
 
             k = 1 - (Dp/Db)
             k[~m] = 0

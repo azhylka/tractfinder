@@ -1,11 +1,11 @@
 import sys
 import numpy as np
-from mrtrix3 import app, ANSI
+# from mrtrix3 import app, ANSI
 
 # Higher than console(), lower than debug()
-def info(text):
-  if app.VERBOSITY > 1:
-    sys.stderr.write(app.EXEC_NAME + ': ' + ANSI.console + text + ANSI.clear + '\n')
+# def info(text):
+#   if app.VERBOSITY > 1:
+#     sys.stderr.write(app.EXEC_NAME + ': ' + ANSI.console + text + ANSI.clear + '\n')
 
 ## Utility functions for angles and coordinates
 
